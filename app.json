@@ -1,10 +1,10 @@
 {
   "appJsonVersion": "1.1",
-  "author": "hslr",
-  "version": "1.1.1",
+  "author": "sundida",
+  "version": "1.0.0",
   "entry": "main.js",
   "icon": "icon.png",
-  "debug": true,
+  "debug": false,
   "appInfo": {
     "appName": "$t:APP_NAME",
     "description": "$t:APP_DESCRIPTION",
@@ -14,43 +14,59 @@
     "zh-CN": "zh-CN.json",
     "en-US": "en-US.json"
   },
-  "defaultLocale": "en-US",
-  "permissions": [],
-  "networkDomains": [],
-  "dataNodes": {},
-  "microAppId": "hslr-hello-world-test",
+  "defaultLocale": "zh-CN",
+  "permissions": [
+    "network",
+    "dataNode"
+  ],
+  "networkDomains": [
+    "api.dida365.com"
+  ],
+  "dataNodes": {
+    "ticktick": {
+      "scope": "user",
+      "isPublic": false
+    }
+  },
+  "microAppId": "sundida-dida-tasks",
   "apiVersion": "1.0.19",
   "components": {
     "pages": {
-      "hello-world-config": {
-        "background": "linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)",
-        "headerTextColor": "#1890ff"
-      },
-      "hello-world-main": {
+      "ticktick-main": {
         "type": "main",
-        "background": "linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)",
-        "backgroundDark": "#333333",
-        "headerTextColor": "black",
-        "headerTextColorDark": "white",
+        "background": "#f4f6f4",
+        "backgroundDark": "#101613",
+        "headerTextColor": "#1e2a26",
+        "headerTextColorDark": "#eef4f1",
+        "width": 1080,
+        "height": 740,
+        "resize": true,
+        "move": true,
         "showFullscreenBtn": true
+      },
+      "ticktick-widget-config": {
+        "background": "#f4f6f4",
+        "backgroundDark": "#101613",
+        "headerTextColor": "#1e2a26",
+        "headerTextColorDark": "#eef4f1",
+        "width": 560,
+        "height": 600,
+        "move": true
       }
     },
     "widgets": {
-      "hello-world-widget": {
-        "configComponentName": "hello-world-config",
+      "ticktick-widget": {
+        "configComponentName": "ticktick-widget-config",
+        "widgetName": "$t:WIDGET_NAME",
+        "widgetDescription": "$t:WIDGET_DESCRIPTION",
+        "sort": 10,
         "size": [
-          "1x1",
-          "1x2",
-          "1xfull",
-          "2x1",
           "2x2",
           "2x4",
-          "4x4"
+          "4x4",
+          "1xfull"
         ],
-        "background": "",
-        "widgetName": "$t:WIDGET_HELLO_NAME",
-        "widgetDescription": "$t:WIDGET_HELLO_DESCRIPTION",
-        "sort": 10
+        "background": ""
       }
     }
   }

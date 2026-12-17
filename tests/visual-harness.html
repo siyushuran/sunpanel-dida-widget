@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dida Tasks visual harness</title>
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      background: #cfd8d3;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+
+    #root {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { initSDK } from '@sun-panel/micro-app';
+    import zhCN from '../locales/zh-CN.js';
+    import enUS from '../locales/en-US.js';
+    import { TickTickMainPage } from '../src/components/mainPage.js';
+    import { TickTickWidget } from '../src/components/widget.js';
+    import { TickTickWidgetConfig } from '../src/components/widgetConfig.js';
+
+    initSDK({
+      translations: {
+        'zh-CN': zhCN,
+        'en-US': enUS,
+      },
+      defaultLocale: 'zh-CN',
+    });
+
+    if (!customElements.get('harness-dida-main')) {
+      customElements.define('harness-dida-main', TickTickMainPage);
+    }
+    if (!customElements.get('harness-dida-widget')) {
+      customElements.define('harness-dida-widget', TickTickWidget);
+    }
+    if (!customElements.get('harness-dida-config')) {
+      customElements.define('harness-dida-config', TickTickWidgetConfig);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('view') || 'main';
+    const dark = params.get('dark') === '1';
+    const useAuth = params.get('auth') === '1';
+    const size = params.get('size') || '2x4';
+    const root = document.getElementById('root');
+
+    const pad = (value) => String(value).padStart(2, '0');
+    const offset = (() => {
+      const minutes = -new Date().getTimezoneOffset();
+      const sign = minutes >= 0 ? '+' : '-';
+      const absolute = Math.abs(minutes);
+      return `${sign}${pad(Math.floor(absolute / 60))}${pad(absolute % 60)}`;
+    })();
+
+    function day(offsetDays) {
+      const value = new Date();
+      value.setHours(0, 0, 0, 0);
+      value.setDate(value.getDate() + offsetDays);
+      return {
+        date: `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`,
+        value,
+      };
+    }
+
+    function dateString(offsetDays, hour = 0, minute = 0) {
+      const { date } = day(offsetDays);
+      return `${date}T${pad(hour)}:${pad(minute)}:00${offset}`;
+    }
+
+    let sequence = 100;
+    let storedToken = useAuth ? '' : 'mock-token';
+    const projects = [
+      { id: 'work', name: '工作', color: '#3f8f83', viewMode: 'list', kind: 'TASK' },
+    ];
+    const tasks = [
+      {
+        id: 'task-1',
+        projectId: 'inbox',
+        title: '整理本周发布清单',
+        content: '确认发布窗口和回滚方案',
+        isAllDay: true,
+        startDate: dateString(0),
+        dueDate: dateString(0),
+        timeZone: 'Asia/Shanghai',
+        priority: 5,
+        status: 0,
+        sortOrder: 100,
+        tags: ['发布'],
+      },
+      {
+        id: 'task-2',
+        projectId: 'work',
+        title: '回复产品评审意见',
+        content: '补充移动端布局说明',
+        isAllDay: false,
+        startDate: dateString(0, 18, 0),
+        dueDate: dateString(0, 18, 0),
+        timeZone: 'Asia/Shanghai',
+        priority: 3,
+        status: 0,
+        sortOrder: 90,
+        tags: ['产品'],
+      },
+      {
+        id: 'task-3',
+        projectId: 'inbox',
+        title: '预约年度体检',
+        content: '',
+        isAllDay: true,
+        startDate: dateString(-1),
+        dueDate: dateString(-1),
+        timeZone: 'Asia/Shanghai',
+        priority: 1,
+        status: 0,
+        sortOrder: 80,
+        tags: [],
+      },
+      {
+        id: 'task-4',
+        projectId: 'work',
+        title: '准备周会材料',
+        content: '整理本周进展与风险',
+        isAllDay: false,
+        startDate: dateString(1, 10, 0),
+        dueDate: dateString(1, 10, 0),
+        timeZone: 'Asia/Shanghai',
+        priority: 0,
+        status: 0,
+        sortOrder: 70,
+        tags: ['会议'],
+      },
+      {
+        id: 'task-5',
+        projectId: 'work',
+        title: '阅读《设计数据密集型应用》',
+        content: '第三章',
+        isAllDay: false,
+        startDate: '',
+        dueDate: '',
+        timeZone: 'Asia/Shanghai',
+        priority: 0,
+        status: 0,
+        sortOrder: 60,
+        tags: ['阅读'],
+      },
+    ];
+
+    const harness = {
+      calls: [],
+      lastWindow: null,
+      lastWidgetSave: null,
+      get tasks() {
+        return tasks;
+      },
+      get token() {
+        return storedToken;
+      },
+    };
+    window.__harness = harness;
+
+    function wait(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    const api = {
+      dataNode: {
+        user: {
+          getByKey: async (node, key) => {
+            if (node === 'ticktick' && key === 'token') return storedToken;
+            return undefined;
+          },
+          setByKey: async (node, key, value) => {
+            if (node === 'ticktick' && key === 'token') storedToken = value;
+          },
+          delByKey: async (node, key) => {
+            if (node === 'ticktick' && key === 'token') storedToken = '';
+          },
+        },
+      },
+      network: {
+        request: async (options) => {
+          await wait(40);
+          harness.calls.push(options);
+          const request = options.request;
+          const url = new URL(request.targetUrl);
+          const path = url.pathname.replace('/open/v1', '');
+          const method = (request.method || 'GET').toUpperCase();
+          const body = request.body ? JSON.parse(request.body) : null;
+
+          if (!storedToken) {
+            const error = new Error('missing token');
+            error.type = 'targetUrl';
+            error.response = { status: 401, data: { message: 'missing token' } };
+            throw error;
+          }
+
+          if (method === 'GET' && path === '/project') {
+            return projects;
+          }
+
+          if (method === 'POST' && path === '/preference') {
+            return { timeZone: 'Asia/Shanghai' };
+          }
+
+          const dataMatch = path.match(/^\/project\/([^/]+)\/data$/);
+          if (method === 'GET' && dataMatch) {
+            const projectId = decodeURIComponent(dataMatch[1]);
+            const project = projectId === 'inbox'
+              ? { id: 'inbox', name: 'Inbox', color: '#0f766e' }
+              : projects.find((item) => item.id === projectId) || null;
+            return {
+              project,
+              tasks: tasks.filter((task) => (
+                task.projectId === projectId
+                && (task.status === undefined || task.status === 0)
+              )),
+              columns: [],
+            };
+          }
+
+          if (method === 'POST' && path === '/task') {
+            const task = {
+              ...body,
+              id: `task-${sequence++}`,
+              projectId: body.projectId || 'inbox',
+              status: 0,
+              sortOrder: sequence,
+            };
+            tasks.push(task);
+            return task;
+          }
+
+          const updateMatch = path.match(/^\/task\/([^/]+)$/);
+          if (method === 'POST' && updateMatch) {
+            const taskId = decodeURIComponent(updateMatch[1]);
+            const index = tasks.findIndex((item) => item.id === taskId);
+            if (index >= 0) {
+              tasks[index] = { ...tasks[index], ...body, id: taskId };
+              return tasks[index];
+            }
+            return null;
+          }
+
+          const completeMatch = path.match(/^\/project\/([^/]+)\/task\/([^/]+)\/complete$/);
+          if (method === 'POST' && completeMatch) {
+            const taskId = decodeURIComponent(completeMatch[2]);
+            const task = tasks.find((item) => item.id === taskId);
+            if (task) {
+              task.status = 2;
+              task.completedTime = dateString(0, 12, 0);
+            }
+            return undefined;
+          }
+
+          const deleteMatch = path.match(/^\/project\/([^/]+)\/task\/([^/]+)$/);
+          if (method === 'DELETE' && deleteMatch) {
+            const taskId = decodeURIComponent(deleteMatch[2]);
+            const index = tasks.findIndex((item) => item.id === taskId);
+            if (index >= 0) tasks.splice(index, 1);
+            return undefined;
+          }
+
+          const error = new Error(`Unhandled mock request: ${method} ${path}`);
+          error.type = 'targetUrl';
+          error.response = { status: 404, data: { message: error.message } };
+          throw error;
+        },
+      },
+      timer: {
+        setTimeout: window.setTimeout.bind(window),
+        setInterval: window.setInterval.bind(window),
+        clearTimeout: window.clearTimeout.bind(window),
+        clearInterval: window.clearInterval.bind(window),
+      },
+      widget: {
+        save: async (widgetInfo) => {
+          harness.lastWidgetSave = widgetInfo;
+          return widgetInfo;
+        },
+      },
+      window: {
+        open: (options) => {
+          harness.lastWindow = options;
+          return 'mock-window';
+        },
+      },
+      mainAppInfo: {
+        get: async () => ({ version: '2.0.0', isPro: false }),
+      },
+    };
+
+    const baseContext = {
+      api,
+      darkMode: dark,
+      language: 'zh-CN',
+      networkMode: 'WAN',
+      staticPath: '/',
+      role: 2,
+      background: dark ? '#101613' : '#f4f6f4',
+      customParam: {},
+    };
+
+    if (mode === 'main' || mode === 'auth') {
+      const element = document.createElement('harness-dida-main');
+      element.spCtx = {
+        ...baseContext,
+        widgetInfo: {},
+      };
+      root.appendChild(element);
+    } else if (mode === 'widget') {
+      document.body.style.background = '#d8dfdb';
+      const [cellWidth, cellHeight] = (params.get('cell') || '420x230')
+        .split('x')
+        .map(Number);
+      root.style.width = `${cellWidth}px`;
+      root.style.height = `${cellHeight}px`;
+      root.style.padding = '18px';
+      root.style.boxSizing = 'border-box';
+      const element = document.createElement('harness-dida-widget');
+      element.spCtx = {
+        ...baseContext,
+        widgetInfo: {
+          widgetId: 'mock-widget',
+          gridSize: size,
+          config: {
+            viewId: 'today',
+            limit: 6,
+            showProject: true,
+          },
+          title: '滴答清单任务',
+          background: '',
+        },
+      };
+      root.appendChild(element);
+    } else if (mode === 'config') {
+      document.body.style.background = '#d8dfdb';
+      root.style.width = '560px';
+      root.style.height = '600px';
+      root.style.margin = '18px';
+      const element = document.createElement('harness-dida-config');
+      element.spCtx = {
+        ...baseContext,
+        widgetInfo: {
+          widgetId: 'mock-widget',
+          gridSize: '2x4',
+          config: {
+            viewId: 'today',
+            limit: 6,
+            showProject: true,
+          },
+          title: '滴答清单任务',
+        },
+      };
+      root.appendChild(element);
+    }
+  </script>
+</body>
+</html>

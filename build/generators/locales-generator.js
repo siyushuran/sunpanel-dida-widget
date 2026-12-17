@@ -51,7 +51,7 @@ export function compileLocales() {
       const cleanContent = content
         .replace(/^\uFEFF/, '')  // 移除 BOM
         .replace(/export\s+default\s+/, '')
-        .replace(/;$/, '')
+        .replace(/;\s*$/, '')
         .trim();
       
       // 使用 vm 模块解析（比 new Function 更安全，且能正确处理注释）
