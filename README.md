@@ -45,7 +45,7 @@ http://localhost:3000/src/main.js
 npm run pack
 ```
 
-生产包输出到 `packages/sundida-dida-tasks-1.0.0.zip`，可在 Sun-Panel V2 中直接导入。
+生产包输出到 `packages/sundida-dida-tasks-1.0.2.zip`，可在 Sun-Panel V2 中直接导入。
 
 测试包：
 
@@ -53,7 +53,7 @@ npm run pack
 npm run pack:test
 ```
 
-输出到 `packages/sundida-dida-tasks-test-1.0.0.zip`，微应用 ID 自动带 `-test` 后缀并开启调试。
+输出到 `packages/sundida-dida-tasks-test-1.0.2.zip`，微应用 ID 自动带 `-test` 后缀并开启调试。
 
 ## 验证
 

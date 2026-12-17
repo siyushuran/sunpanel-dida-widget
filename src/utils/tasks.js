@@ -48,15 +48,53 @@ export function getTaskDueRaw(task) {
   return task?.dueDate || task?.startDate || '';
 }
 
+export function getTaskStartRaw(task) {
+  return task?.startDate || '';
+}
+
 export function getLocalDateKey(date = new Date()) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-export function getTaskDayKey(task) {
-  const raw = getTaskDueRaw(task);
+export function buildUndoneRange(now = new Date()) {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 13, 0, 0, 0);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+  return {
+    startDate: toDidaDate(`${getLocalDateKey(start)}T00:00:00`),
+    endDate: toDidaDate(`${getLocalDateKey(end)}T23:59:59`),
+  };
+}
+
+function getDateKeyInTimeZone(date, timeZone) {
+  if (!timeZone) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const values = Object.fromEntries(
+      parts
+        .filter((part) => part.type !== 'literal')
+        .map((part) => [part.type, part.value]),
+    );
+    if (!values.year || !values.month || !values.day) return '';
+    return `${values.year}-${values.month}-${values.day}`;
+  } catch {
+    return '';
+  }
+}
+
+function rawToDayKey(raw, allDay, timeZone = '') {
   if (!raw) return '';
 
-  if (task.isAllDay) {
+  if (allDay) {
+    const parsed = parseDidaDate(raw);
+    if (parsed) {
+      const zoned = getDateKeyInTimeZone(parsed, timeZone);
+      if (zoned) return zoned;
+    }
     const match = String(raw).match(/^(\d{4}-\d{2}-\d{2})/);
     return match ? match[1] : '';
   }
@@ -65,17 +103,51 @@ export function getTaskDayKey(task) {
   return date ? getLocalDateKey(date) : '';
 }
 
+export function getTaskStartDateKey(task) {
+  const raw = task?.startDate || '';
+  if (!raw) return '';
+  return rawToDayKey(raw, Boolean(task?.isAllDay), task?.timeZone);
+}
+
+export function getTaskStartDayKey(task) {
+  return getTaskStartDateKey(task) || getTaskDayKey(task);
+}
+
+export function getTaskDayKey(task) {
+  const raw = getTaskDueRaw(task);
+  return rawToDayKey(raw, Boolean(task?.isAllDay), task?.timeZone);
+}
+
+export function isTaskSpan(task) {
+  const startRaw = task?.startDate || '';
+  const dueRaw = task?.dueDate || '';
+  if (!startRaw || !dueRaw) return false;
+
+  const start = parseDidaDate(startRaw);
+  const due = parseDidaDate(dueRaw);
+  if (start && due) return start.getTime() !== due.getTime();
+  return String(startRaw) !== String(dueRaw);
+}
+
 export function getTaskBucket(task, now = new Date()) {
-  const dayKey = getTaskDayKey(task);
-  if (!dayKey) return 'none';
+  const endKey = getTaskDayKey(task);
+  if (!endKey) return 'none';
 
   const todayKey = getLocalDateKey(now);
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const tomorrowKey = getLocalDateKey(tomorrow);
+  const startKey = getTaskStartDayKey(task) || endKey;
 
-  if (dayKey < todayKey) return 'overdue';
-  if (dayKey === todayKey) return 'today';
-  if (dayKey === tomorrowKey) return 'tomorrow';
+  if (startKey < endKey) {
+    if (endKey < todayKey) return 'overdue';
+    if (startKey <= todayKey && endKey >= todayKey) return 'today';
+    if (startKey === tomorrowKey) return 'tomorrow';
+    return 'upcoming';
+  }
+
+  if (endKey < todayKey) return 'overdue';
+  if (endKey === todayKey) return 'today';
+  if (endKey === tomorrowKey) return 'tomorrow';
   return 'upcoming';
 }
 
@@ -85,6 +157,14 @@ export function isOpenTask(task) {
 
 export function countOpenTasks(tasks = []) {
   return tasks.filter(isOpenTask).length;
+}
+
+export function canWriteProject(project) {
+  if (!project) return true;
+  if (project.id === 'inbox' || project.isInbox) return true;
+
+  const permission = String(project.permission || '').trim().toLowerCase();
+  return !permission || permission === 'write';
 }
 
 function taskSortTime(task) {
@@ -175,8 +255,10 @@ export function collectTasks({
       collected.push({
         ...task,
         _projectId: projectId,
+        _projectSourceId: project.sourceId || projectId,
         _projectName: project.name,
         _projectColor: project.color || '',
+        _canWrite: canWriteProject(project),
       });
     }
   }
@@ -193,6 +275,45 @@ export function buildSchedulePayload(value, allDay = false, timeZone = '') {
     isAllDay: Boolean(allDay),
     startDate: formatted,
     dueDate: formatted,
+  };
+  if (timeZone) payload.timeZone = timeZone;
+  return payload;
+}
+
+export function buildScheduleRangePayload(
+  startValue,
+  dueValue,
+  allDay = false,
+  timeZone = '',
+) {
+  const startText = String(startValue || '').trim();
+  const dueText = String(dueValue || '').trim();
+
+  if (!dueText) {
+    if (startText) return null;
+    return {
+      isAllDay: false,
+      startDate: null,
+      dueDate: null,
+    };
+  }
+
+  const due = toDidaDate(dueText, { allDay });
+  if (!due) return null;
+
+  const start = startText ? toDidaDate(startText, { allDay }) : due;
+  if (!start) return null;
+
+  const startDate = parseDidaDate(start);
+  const dueDate = parseDidaDate(due);
+  if (startDate && dueDate && startDate.getTime() > dueDate.getTime()) {
+    return null;
+  }
+
+  const payload = {
+    isAllDay: Boolean(allDay),
+    startDate: start,
+    dueDate: due,
   };
   if (timeZone) payload.timeZone = timeZone;
   return payload;
@@ -253,12 +374,19 @@ export function taskToEditableForm(task) {
   return {
     title: task?.title || '',
     content: task?.content || '',
-    due: toDateTimeLocal(getTaskDueRaw(task), allDay),
+    start: allDay
+      ? getTaskStartDateKey(task)
+      : toDateTimeLocal(getTaskStartRaw(task), false),
+    due: allDay
+      ? getTaskDayKey(task)
+      : toDateTimeLocal(getTaskDueRaw(task), false),
     allDay,
     priority: Number(task?.priority || 0),
   };
 }
 
 export function getTaskProjectId(task, fallback = 'inbox') {
-  return task?.projectId || task?._projectId || fallback;
+  const projectId = task?.projectId || '';
+  if (projectId && projectId !== 'inbox') return projectId;
+  return task?._projectSourceId || projectId || task?._projectId || fallback;
 }

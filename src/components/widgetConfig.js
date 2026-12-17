@@ -7,10 +7,13 @@ import {
   Plus,
 } from 'lucide';
 import { renderIcon } from './icon.js';
+import appConfig from '../../config/app.config.js';
 import {
   createTicktickClient,
   readToken,
 } from '../services/ticktick.js';
+
+const APP_VERSION = appConfig.version;
 
 export class TickTickWidgetConfig extends SunPanelPageElement {
   static properties = {
@@ -109,8 +112,7 @@ export class TickTickWidgetConfig extends SunPanelPageElement {
       }
     } catch (error) {
       if (!this._alive) return;
-      this._hasToken = Boolean(await readToken(this.spCtx.api));
-      this._error = this.t('WIDGET_ERROR_BODY');
+      this._error = error?.message || this.t('WIDGET_ERROR_BODY');
       console.error('[Dida Tasks config]', error);
     } finally {
       if (this._alive) {
@@ -180,23 +182,23 @@ export class TickTickWidgetConfig extends SunPanelPageElement {
   }
 
   _renderNotice() {
-    if (!this._hasToken && !this._loading) {
-      return html`
-        <div class="config-notice">
-          <span>${this.t('CONFIG_NEED_TOKEN')}</span>
-          <button type="button" @click=${this._openMain}>
-            ${this.t('CONFIG_OPEN_MAIN')}
-          </button>
-        </div>
-      `;
-    }
-
     if (this._error) {
       return html`
         <div class="config-notice error" role="alert">
           <span>${this._error}</span>
           <button type="button" @click=${this._loadProjects}>
             ${this.t('COMMON_RETRY')}
+          </button>
+        </div>
+      `;
+    }
+
+    if (!this._hasToken && !this._loading) {
+      return html`
+        <div class="config-notice">
+          <span>${this.t('CONFIG_NEED_TOKEN')}</span>
+          <button type="button" @click=${this._openMain}>
+            ${this.t('CONFIG_OPEN_MAIN')}
           </button>
         </div>
       `;
@@ -216,7 +218,7 @@ export class TickTickWidgetConfig extends SunPanelPageElement {
           <img src=${this.getAssetPath('/icon.png')} alt="">
           <div>
             <h1>${this.t('CONFIG_TITLE')}</h1>
-            <p>${this.t('CONFIG_SUBTITLE')}</p>
+            <p>${this.t('CONFIG_SUBTITLE')} · v${APP_VERSION}</p>
           </div>
         </header>
 

@@ -9,18 +9,23 @@ import {
   WifiOff,
 } from 'lucide';
 import { renderIcon } from './icon.js';
+import appConfig from '../../config/app.config.js';
 import {
   clearToken,
   createTicktickClient,
   readToken,
 } from '../services/ticktick.js';
-import { loadWorkspace } from '../services/workspace.js';
+import {
+  isInboxProject,
+  loadWorkspace,
+} from '../services/workspace.js';
 import {
   collectTasks,
   getTaskBucket,
   getTaskDayKey,
   getTaskDueRaw,
   getTaskProjectId,
+  isTaskSpan,
   parseDidaDate,
 } from '../utils/tasks.js';
 
@@ -30,6 +35,7 @@ const SIZE_CAPACITY = {
   '4x4': 10,
   '1xfull': 3,
 };
+const APP_VERSION = appConfig.version;
 
 function safeColor(value) {
   const color = String(value || '').trim();
@@ -66,6 +72,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
     this._alive = false;
     this._pollTimer = null;
     this._loadSequence = 0;
+    this._activeViewId = 'today';
   }
 
   onInitialized() {
@@ -119,6 +126,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
     this._pollTimer = timer.setInterval(() => {
       if (
         this._alive
+        && this._hasToken
         && document.visibilityState === 'visible'
         && !this._busyTaskId
       ) {
@@ -136,22 +144,21 @@ export class TickTickWidget extends SunPanelWidgetElement {
   }
 
   async _bootstrap() {
-    const token = await readToken(this.spCtx.api);
-    if (!this._alive) return;
+    this._loading = true;
+    this._error = '';
+    this._stopPolling();
 
-    if (!token) {
-      this._hasToken = false;
-      this._loading = false;
-      this._tasks = [];
-      this._totalCount = 0;
-      this._error = '';
-      return;
-    }
-
-    this._hasToken = true;
-    const loaded = await this._loadTasks();
-    if (loaded) {
-      this._startPolling();
+    try {
+      const loaded = await this._loadTasks();
+      if (loaded) {
+        this._startPolling();
+      } else {
+        this._stopPolling();
+      }
+    } finally {
+      if (this._alive) {
+        this._loading = false;
+      }
     }
   }
 
@@ -164,19 +171,34 @@ export class TickTickWidget extends SunPanelWidgetElement {
     }
 
     try {
+      const token = await readToken(this.spCtx.api);
+      if (!this._alive || sequence !== this._loadSequence) return false;
+
+      if (!token) {
+        this._stopPolling();
+        this._hasToken = false;
+        this._tasks = [];
+        this._totalCount = 0;
+        this._error = '';
+        return false;
+      }
+
+      this._hasToken = true;
       const client = createTicktickClient(this.spCtx.api);
       const rawProjects = await client.getProjects();
       if (!this._alive || sequence !== this._loadSequence) return false;
 
-      const projects = [
+      const inboxFromApi = rawProjects.find(isInboxProject);
+      let projects = [
         {
           id: 'inbox',
           name: this.t('NAV_INBOX'),
-          color: '#0f766e',
+          color: inboxFromApi?.color || '#0f766e',
           isInbox: true,
+          sourceId: inboxFromApi?.id || 'inbox',
         },
         ...rawProjects
-          .filter((project) => project?.id && project.id !== 'inbox')
+          .filter((project) => project?.id && !isInboxProject(project))
           .map((project) => ({
             ...project,
             name: project.name || project.id,
@@ -190,15 +212,38 @@ export class TickTickWidget extends SunPanelWidgetElement {
       ) {
         viewId = 'today';
       }
+      this._activeViewId = viewId;
 
       let tasksByProject = {};
       if (viewId === 'today' || viewId === 'all') {
         const workspace = await loadWorkspace(client, {
           remoteProjects: rawProjects,
+          includeUndone: true,
         });
         tasksByProject = workspace.tasksByProject;
+        projects = workspace.projects.map((project) => (
+          project.id === 'inbox'
+            ? { ...project, name: this.t('NAV_INBOX') }
+            : project
+        ));
       } else {
-        const data = await client.getProjectData(viewId);
+        const selectedProject = projects.find((project) => project.id === viewId);
+        const apiProjectId = selectedProject?.sourceId || viewId;
+        const candidates = viewId === 'inbox' && apiProjectId !== 'inbox'
+          ? ['inbox', apiProjectId]
+          : [apiProjectId];
+        let data = null;
+        let lastError = null;
+        for (const candidate of candidates) {
+          try {
+            data = await client.getProjectData(candidate);
+            break;
+          } catch (error) {
+            lastError = error;
+            if (error?.status === 401 || error?.status === 403) break;
+          }
+        }
+        if (!data) throw lastError;
         tasksByProject = {
           [viewId]: data.tasks,
         };
@@ -222,16 +267,21 @@ export class TickTickWidget extends SunPanelWidgetElement {
       if (!this._alive || sequence !== this._loadSequence) return false;
 
       if (error?.status === 401 || error?.status === 403) {
-        await clearToken(this.spCtx.api);
-        if (!this._alive) return false;
+        this._stopPolling();
         this._hasToken = false;
         this._tasks = [];
         this._totalCount = 0;
         this._error = '';
+        try {
+          await clearToken(this.spCtx.api);
+        } catch (clearError) {
+          if (!this._alive) return false;
+          this._error = clearError?.message || this.t('WIDGET_ERROR_BODY');
+        }
         return false;
       }
 
-      this._error = this.t('WIDGET_ERROR_BODY');
+      this._error = error?.message || this.t('WIDGET_ERROR_BODY');
       return false;
     } finally {
       if (this._alive && sequence === this._loadSequence) {
@@ -252,6 +302,10 @@ export class TickTickWidget extends SunPanelWidgetElement {
   async _completeTask(task, event) {
     event?.stopPropagation();
     if (this._busyTaskId) return;
+    if (task._canWrite === false) {
+      this._error = this.t('READ_ONLY_LIST');
+      return;
+    }
 
     const projectId = getTaskProjectId(task, task._projectId);
     this._busyTaskId = task.id;
@@ -281,6 +335,9 @@ export class TickTickWidget extends SunPanelWidgetElement {
     const bucket = getTaskBucket(task);
     const language = this.spCtx?.language || 'zh-CN';
 
+    if (bucket === 'today' && isTaskSpan(task)) {
+      return this.t('DUE_IN_PROGRESS');
+    }
     if (bucket === 'today') return this.t('DUE_TODAY');
     if (bucket === 'tomorrow') return this.t('DUE_TOMORROW');
     if (bucket === 'overdue') return this.t('DUE_OVERDUE');
@@ -314,7 +371,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
         <button
           class="widget-brand"
           type="button"
-          title=${this.t('ACTION_OPEN_MAIN')}
+          title=${`${this.t('ACTION_OPEN_MAIN')} · v${APP_VERSION}`}
           @click=${() => this._openMain()}
         >
           <img src=${this.getAssetPath('/icon.png')} alt="">
@@ -322,6 +379,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
         </button>
 
         <div class="widget-header-actions">
+          <span class="widget-version">v${APP_VERSION}</span>
           ${this._totalCount > 0
     ? html`<span class="widget-count">${this._totalCount}</span>`
     : ''}
@@ -330,7 +388,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
             type="button"
             title=${this.t('COMMON_REFRESH')}
             aria-label=${this.t('COMMON_REFRESH')}
-            ?disabled=${this._refreshing}
+            ?disabled=${this._refreshing || !this._hasToken}
             @click=${() => this._loadTasks({ silent: true })}
           >
             ${renderIcon(
@@ -366,17 +424,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
   }
 
   _renderBody() {
-    if (!this._hasToken) {
-      return this._renderState(
-        renderIcon(ListTodo, 22),
-        this.t('WIDGET_NO_TOKEN_TITLE'),
-        this.t('WIDGET_NO_TOKEN_BODY'),
-        this.t('WIDGET_CONNECT'),
-        () => this._openMain({ settings: true }),
-      );
-    }
-
-    if (this._loading && this._tasks.length === 0) {
+    if (this._loading && this._tasks.length === 0 && !this._error) {
       return this._renderState(
         renderIcon(LoaderCircle, 22, 'spin'),
         this.t('WIDGET_LOADING'),
@@ -394,6 +442,16 @@ export class TickTickWidget extends SunPanelWidgetElement {
       );
     }
 
+    if (!this._hasToken) {
+      return this._renderState(
+        renderIcon(ListTodo, 22),
+        this.t('WIDGET_NO_TOKEN_TITLE'),
+        this.t('WIDGET_NO_TOKEN_BODY'),
+        this.t('WIDGET_CONNECT'),
+        () => this._openMain({ settings: true }),
+      );
+    }
+
     if (this._tasks.length === 0) {
       return this._renderState(
         renderIcon(CheckCircle2, 24),
@@ -406,7 +464,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
     const hiddenCount = Math.max(0, this._totalCount - visibleTasks.length);
     const size = this.spCtx?.widgetInfo?.gridSize || '2x2';
     const showProject = this._config.showProject
-      && ['today', 'all'].includes(this._config.viewId);
+      && ['today', 'all'].includes(this._activeViewId);
 
     return html`
       ${this._error
@@ -424,6 +482,7 @@ export class TickTickWidget extends SunPanelWidgetElement {
       <div class="widget-tasks ${size === '1xfull' ? 'is-wide' : ''}">
         ${visibleTasks.map((task) => {
     const busy = this._busyTaskId === task.id;
+    const editable = task._canWrite !== false;
     const dueLabel = this._formatDue(task);
     const bucket = getTaskBucket(task);
     return html`
@@ -431,9 +490,13 @@ export class TickTickWidget extends SunPanelWidgetElement {
               <button
                 class="widget-check"
                 type="button"
-                title=${this.t('ACTION_COMPLETE')}
-                aria-label=${this.t('ACTION_COMPLETE')}
-                ?disabled=${Boolean(this._busyTaskId)}
+                title=${editable
+    ? this.t('ACTION_COMPLETE')
+    : this.t('READ_ONLY_LIST')}
+                aria-label=${editable
+    ? this.t('ACTION_COMPLETE')
+    : this.t('READ_ONLY_LIST')}
+                ?disabled=${Boolean(this._busyTaskId) || !editable}
                 @click=${(event) => this._completeTask(task, event)}
               >
                 ${busy
@@ -629,6 +692,14 @@ export class TickTickWidget extends SunPanelWidgetElement {
       align-items: center;
       gap: 5px;
       flex: none;
+    }
+
+    .widget-version {
+      color: var(--muted);
+      font-size: 9.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .widget-count {
@@ -875,6 +946,41 @@ export class TickTickWidget extends SunPanelWidgetElement {
 
     .size-2x2 .widget-count {
       display: none;
+    }
+
+    .size-2x2 .widget {
+      padding: 10px 9px 8px;
+    }
+
+    .size-2x2 .widget-header {
+      gap: 4px;
+      min-height: 26px;
+    }
+
+    .size-2x2 .widget-brand {
+      gap: 5px;
+    }
+
+    .size-2x2 .widget-brand img {
+      width: 20px;
+      height: 20px;
+    }
+
+    .size-2x2 .widget-brand span {
+      font-size: 12px;
+    }
+
+    .size-2x2 .widget-header-actions {
+      gap: 3px;
+    }
+
+    .size-2x2 .widget-icon-button {
+      width: 24px;
+      height: 24px;
+    }
+
+    .size-2x2 .widget-version {
+      font-size: 9px;
     }
 
     .size-4x4 .widget-task {

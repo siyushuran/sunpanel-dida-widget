@@ -25,7 +25,7 @@ export default {
   AUTH_OPEN_DIDA: '打开滴答清单网页版',
   AUTH_TOKEN_LABEL: '个人 API Token',
   AUTH_TOKEN_PLACEHOLDER: '粘贴 API Token',
-  AUTH_TOKEN_HINT: 'Token 不会发送给除 api.dida365.com 以外的地址。',
+  AUTH_TOKEN_HINT: 'Token 保存在当前 Sun-Panel 用户的数据节点，并仅用于向 api.dida365.com 发起请求。',
   AUTH_CONNECT: '保存并连接',
   AUTH_CONNECTING: '正在连接...',
   AUTH_SHOW_TOKEN: '显示 Token',
@@ -83,8 +83,13 @@ export default {
 
   EDIT_TITLE: '编辑任务',
   EDIT_SUBTITLE: '修改后会同步到滴答清单云端',
+  EDIT_START: '开始日期',
+  EDIT_DUE: '截止日期',
   EDIT_SAVE: '保存修改',
   EDIT_SAVING: '正在保存...',
+
+  DUE_IN_PROGRESS: '进行中',
+  READ_ONLY_LIST: '只读清单',
 
   EMPTY_TODAY_TITLE: '今天没有待完成任务',
   EMPTY_TODAY_BODY: '可以从右上角添加一项，或切换到其他清单。',
@@ -98,6 +103,10 @@ export default {
   ERR_UNKNOWN: '请求失败：{message}',
   ERR_TOKEN_EMPTY: '请输入 API Token。',
   ERR_TITLE_REQUIRED: '请输入任务标题。',
+  ERR_DATE_RANGE: '开始日期不能晚于截止日期。',
+  ERR_DUE_REQUIRED: '设置开始日期时必须同时填写截止日期。',
+  ERR_TOKEN_LOAD_TITLE: '无法读取连接信息',
+  ERR_TOKEN_LOAD_BODY: 'Sun-Panel 数据节点暂时不可用，请重试。',
   ERR_PARTIAL_PROJECTS: '有 {count} 个清单加载失败，其余任务仍可正常使用。',
   NOTICE_TASK_ADDED: '任务已添加到滴答清单',
   NOTICE_TASK_COMPLETED: '任务已完成',

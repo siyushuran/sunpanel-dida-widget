@@ -55,24 +55,50 @@ try {
   await gotoHarness(page, 'view=main');
   await page.locator('.page-title').filter({ hasText: '今天' }).waitFor();
 
-  assert.equal(await page.locator('.task-row').count(), 3);
-  assert.match(await page.locator('.page-subtitle').innerText(), /3/);
+  assert.equal(await page.locator('.version-badge').innerText(), 'v1.0.2');
+  assert.equal(await page.locator('.task-row').count(), 4);
+  assert.match(await page.locator('.page-subtitle').innerText(), /4/);
   await screenshot(page, 'main');
 
-  await page.locator('.task-row').filter({ hasText: '回复产品评审意见' })
+  const spanBefore = await page.evaluate(() => {
+    const task = window.__harness.tasks.find((item) => item.id === 'task-6');
+    return {
+      startDate: task.startDate,
+      dueDate: task.dueDate,
+    };
+  });
+  await page.locator('.task-row').filter({ hasText: '推进移动端改版' })
     .locator('.task-title')
     .click();
   await page.locator('.drawer').waitFor();
-  await page.locator('#edit-task-title').fill('回复产品评审意见（已更新）');
+  assert.ok(await page.locator('#edit-task-start').inputValue());
+  assert.ok(await page.locator('#edit-task-due').inputValue());
+  await page.locator('#edit-task-title').fill('推进移动端改版（已更新）');
   await screenshot(page, 'edit-drawer');
   await page.locator('.drawer button[type="submit"]').click();
   await page.locator('.drawer').waitFor({ state: 'detached' });
-  await page.locator('.task-title').filter({ hasText: '回复产品评审意见（已更新）' }).waitFor();
+  await page.locator('.task-title').filter({ hasText: '推进移动端改版（已更新）' }).waitFor();
+  const spanAfter = await page.evaluate(() => {
+    const task = window.__harness.tasks.find((item) => item.id === 'task-6');
+    return {
+      startDate: task.startDate,
+      dueDate: task.dueDate,
+    };
+  });
+  assert.deepEqual(spanAfter, spanBefore);
 
   await page.locator('#task-search').fill('发布');
   assert.equal(await page.locator('.task-row').count(), 1);
   await page.locator('.search-clear').click();
-  assert.equal(await page.locator('.task-row').count(), 3);
+  assert.equal(await page.locator('.task-row').count(), 4);
+
+  await page.locator('.sidebar .nav-item').filter({ hasText: '共享计划' }).click();
+  const readOnlyRow = page.locator('.task-row').filter({ hasText: '确认共享清单排期' });
+  await readOnlyRow.waitFor();
+  assert.equal(await readOnlyRow.locator('.row-action').count(), 0);
+  assert.equal(await readOnlyRow.locator('.task-check').isDisabled(), true);
+  assert.equal(await readOnlyRow.locator('.readonly-badge').count(), 1);
+  await page.locator('.sidebar .nav-item').filter({ hasText: '今天' }).click();
 
   await page.getByRole('button', { name: '添加任务' }).click();
   await page.locator('#new-task-title').fill('验证新增任务');
@@ -82,7 +108,7 @@ try {
   await page.locator('.composer button[type="submit"]').click();
   const addedRow = page.locator('.task-row').filter({ hasText: '验证新增任务' });
   await addedRow.waitFor();
-  assert.equal(await page.evaluate(() => window.__harness.tasks.length), 6);
+  assert.equal(await page.evaluate(() => window.__harness.tasks.length), 8);
 
   await addedRow.locator('.task-check').click();
   await addedRow.waitFor({ state: 'detached' });
@@ -108,6 +134,17 @@ try {
   assert.equal(await page.evaluate(() => window.__harness.token), 'replacement-token');
   await screenshot(page, 'settings-saved');
   await desktop.close();
+
+  const wrappedContext = await browser.newContext({
+    viewport: { width: 1280, height: 820 },
+    locale: 'zh-CN',
+  });
+  const wrappedPage = await wrappedContext.newPage();
+  await gotoHarness(wrappedPage, 'view=main&wrap=1');
+  await wrappedPage.locator('.page-title').waitFor();
+  assert.equal(await wrappedPage.locator('.version-badge').innerText(), 'v1.0.2');
+  assert.equal(await wrappedPage.locator('.task-row').count(), 4);
+  await wrappedContext.close();
 
   const mobile = await browser.newContext({
     viewport: { width: 430, height: 840 },
@@ -150,6 +187,63 @@ try {
   await screenshot(mobilePage, 'mobile');
   await mobile.close();
 
+  const raceContext = await browser.newContext({
+    viewport: { width: 1280, height: 820 },
+    locale: 'zh-CN',
+  });
+  const racePage = await raceContext.newPage();
+  await gotoHarness(racePage, 'view=main');
+  await racePage.locator('.page-title').waitFor();
+  await racePage.evaluate(() => window.__harness.delayNextInboxSnapshot());
+  await racePage.locator('button[aria-label="刷新任务"]').click();
+  await racePage.waitForFunction(() => window.__harness.delayedRequestStarted);
+  const raceRow = racePage.locator('.task-row').filter({ hasText: '整理本周发布清单' });
+  await raceRow.locator('.task-check').click();
+  await racePage.waitForFunction(() => (
+    window.__harness.tasks.find((task) => task.id === 'task-1').status === 2
+  ));
+  await raceRow.waitFor({ state: 'detached' });
+  await racePage.waitForTimeout(750);
+  assert.equal(
+    await racePage.locator('.task-row').filter({ hasText: '整理本周发布清单' }).count(),
+    0,
+  );
+  await raceContext.close();
+
+  const readErrorContext = await browser.newContext({
+    viewport: { width: 1000, height: 760 },
+    locale: 'zh-CN',
+  });
+  const readErrorPage = await readErrorContext.newPage();
+  await gotoHarness(readErrorPage, 'view=main&readError=1');
+  await readErrorPage.locator('.auth-load-error').waitFor();
+  assert.equal(await readErrorPage.locator('#auth-token-input').count(), 0);
+  await readErrorPage.evaluate(() => window.__harness.setReadTokenFailure(false));
+  await readErrorPage.locator('.auth-load-error .auth-submit').click();
+  await readErrorPage.locator('.page-title').waitFor();
+  await readErrorContext.close();
+
+  const deleteErrorContext = await browser.newContext({
+    viewport: { width: 1280, height: 820 },
+    locale: 'zh-CN',
+  });
+  const deleteErrorPage = await deleteErrorContext.newPage();
+  await gotoHarness(deleteErrorPage, 'view=main');
+  await deleteErrorPage.locator('.page-title').waitFor();
+  await deleteErrorPage.locator('.side-button').click();
+  await deleteErrorPage.locator('.dialog').waitFor();
+  await deleteErrorPage.evaluate(() => window.__harness.setFailDeleteToken(true));
+  await deleteErrorPage.locator('.dialog .danger-text').click();
+  await deleteErrorPage.locator('.dialog .banner.error').waitFor();
+  assert.equal(await deleteErrorPage.evaluate(() => window.__harness.token), 'mock-token');
+  assert.equal(await deleteErrorPage.locator('.dialog').isVisible(), true);
+  await deleteErrorPage.evaluate(() => window.__harness.setFailDeleteToken(false));
+  await deleteErrorPage.locator('.dialog .danger-text').click();
+  await deleteErrorPage.locator('.dialog').waitFor({ state: 'detached' });
+  await deleteErrorPage.locator('.auth-title').waitFor();
+  assert.equal(await deleteErrorPage.evaluate(() => window.__harness.token), '');
+  await deleteErrorContext.close();
+
   const widgetContext = await browser.newContext({
     viewport: { width: 500, height: 330 },
     locale: 'zh-CN',
@@ -157,27 +251,42 @@ try {
   const widgetPage = await widgetContext.newPage();
   await gotoHarness(widgetPage, 'view=widget&size=2x4');
   await widgetPage.locator('.widget-task').first().waitFor();
-  assert.equal(await widgetPage.locator('.widget-task').count(), 3);
+  assert.equal(await widgetPage.locator('.widget-version').innerText(), 'v1.0.2');
+  assert.equal(await widgetPage.locator('.widget-task').count(), 4);
   await screenshot(widgetPage, 'widget');
   await widgetPage.locator('.widget-task').first().locator('.widget-check').click();
   await widgetPage.locator('.widget-task').first().waitFor();
   await widgetPage.waitForFunction(() => window.__harness.tasks.some(
     (task) => task.id === 'task-3' && task.status === 2,
   ));
+  await widgetPage.waitForFunction(() => (
+    document.querySelector('harness-dida-widget')._refreshing === false
+  ));
   await widgetPage.locator('.widget-brand').click();
   assert.equal(
     await widgetPage.evaluate(() => window.__harness.lastWindow.componentName),
     'ticktick-main',
   );
+  await widgetPage.evaluate(() => window.__harness.setForceAuthFailure(true));
+  await widgetPage.locator('.widget-icon-button').click();
+  await widgetPage.locator('.widget-state').filter({ hasText: '连接滴答清单' }).waitFor();
+  assert.equal(await widgetPage.evaluate(() => window.__harness.token), '');
+  assert.equal(
+    await widgetPage.evaluate(() => document.querySelector('harness-dida-widget')._pollTimer),
+    null,
+  );
+  assert.equal(await widgetPage.locator('.widget-icon-button').isDisabled(), true);
   await widgetContext.close();
 
   const compactWidget = await browser.newContext({
-    viewport: { width: 260, height: 270 },
+    viewport: { width: 296, height: 306 },
     locale: 'zh-CN',
   });
   const compactPage = await compactWidget.newPage();
-  await gotoHarness(compactPage, 'view=widget&size=2x2&cell=200x200');
+  await gotoHarness(compactPage, 'view=widget&size=2x2&cell=236x236');
   await compactPage.locator('.widget-task').first().waitFor();
+  assert.equal(await compactPage.locator('.widget-version').isVisible(), true);
+  assert.equal(await compactPage.locator('.widget-version').innerText(), 'v1.0.2');
   const compactLayout = await compactPage.evaluate(() => {
     const host = document.querySelector('harness-dida-widget');
     const shadow = host.shadowRoot;
@@ -198,11 +307,11 @@ try {
   await compactWidget.close();
 
   const wideWidget = await browser.newContext({
-    viewport: { width: 940, height: 200 },
+    viewport: { width: 940, height: 210 },
     locale: 'zh-CN',
   });
   const widePage = await wideWidget.newPage();
-  await gotoHarness(widePage, 'view=widget&size=1xfull&cell=880x150');
+  await gotoHarness(widePage, 'view=widget&size=1xfull&cell=880x160');
   await widePage.locator('.widget-task').first().waitFor();
   const wideLayout = await widePage.evaluate(() => {
     const host = document.querySelector('harness-dida-widget');
@@ -229,6 +338,7 @@ try {
   const configPage = await configContext.newPage();
   await gotoHarness(configPage, 'view=config');
   await configPage.locator('.config-page').waitFor();
+  assert.match(await configPage.locator('.config-header p').innerText(), /v1\.0\.2/);
   await configPage.locator('.stepper button').last().click();
   await configPage.locator('#widget-view').selectOption('inbox');
   await configPage.locator('.toggle-row').click();
@@ -248,6 +358,7 @@ try {
   const authPage = await authContext.newPage();
   await gotoHarness(authPage, 'view=auth&auth=1');
   await authPage.locator('.auth-title').waitFor();
+  assert.match(await authPage.locator('.brand-caption').first().innerText(), /v1\.0\.2/);
   await authPage.locator('#auth-token-input').fill('fresh-token');
   await screenshot(authPage, 'auth');
   await authPage.locator('.auth-submit').click();

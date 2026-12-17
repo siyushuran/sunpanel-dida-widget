@@ -52,6 +52,7 @@
     const dark = params.get('dark') === '1';
     const useAuth = params.get('auth') === '1';
     const size = params.get('size') || '2x4';
+    const wrapResponses = params.get('wrap') === '1';
     const root = document.getElementById('root');
 
     const pad = (value) => String(value).padStart(2, '0');
@@ -79,8 +80,14 @@
 
     let sequence = 100;
     let storedToken = useAuth ? '' : 'mock-token';
+    let failReadToken = params.get('readError') === '1';
+    let failDeleteToken = false;
+    let forceAuthFailure = false;
+    let delayNextInboxData = false;
+    let delayedRequestStarted = false;
     const projects = [
       { id: 'work', name: '工作', color: '#3f8f83', viewMode: 'list', kind: 'TASK' },
+      { id: 'shared', name: '共享计划', color: '#9a6b3f', permission: 'read', kind: 'TASK' },
     ];
     const tasks = [
       {
@@ -153,6 +160,34 @@
         sortOrder: 60,
         tags: ['阅读'],
       },
+      {
+        id: 'task-6',
+        projectId: 'work',
+        title: '推进移动端改版',
+        content: '跨天进行中的任务',
+        isAllDay: false,
+        startDate: dateString(-1, 9, 0),
+        dueDate: dateString(1, 18, 0),
+        timeZone: 'Asia/Shanghai',
+        priority: 3,
+        status: 0,
+        sortOrder: 55,
+        tags: ['设计'],
+      },
+      {
+        id: 'task-7',
+        projectId: 'shared',
+        title: '确认共享清单排期',
+        content: '',
+        isAllDay: false,
+        startDate: '',
+        dueDate: '',
+        timeZone: 'Asia/Shanghai',
+        priority: 0,
+        status: 0,
+        sortOrder: 50,
+        tags: [],
+      },
     ];
 
     const harness = {
@@ -165,6 +200,22 @@
       get token() {
         return storedToken;
       },
+      setReadTokenFailure(value) {
+        failReadToken = value;
+      },
+      setFailDeleteToken(value) {
+        failDeleteToken = value;
+      },
+      setForceAuthFailure(value) {
+        forceAuthFailure = value;
+      },
+      delayNextInboxSnapshot() {
+        delayedRequestStarted = false;
+        delayNextInboxData = true;
+      },
+      get delayedRequestStarted() {
+        return delayedRequestStarted;
+      },
     };
     window.__harness = harness;
 
@@ -176,14 +227,24 @@
       dataNode: {
         user: {
           getByKey: async (node, key) => {
-            if (node === 'ticktick' && key === 'token') return storedToken;
+            if (node === 'ticktick' && key === 'token') {
+              if (failReadToken) {
+                throw new Error('data-node backend unavailable');
+              }
+              return storedToken;
+            }
             return undefined;
           },
           setByKey: async (node, key, value) => {
             if (node === 'ticktick' && key === 'token') storedToken = value;
           },
           delByKey: async (node, key) => {
-            if (node === 'ticktick' && key === 'token') storedToken = '';
+            if (node === 'ticktick' && key === 'token') {
+              if (failDeleteToken) {
+                throw new Error('delete token failed');
+              }
+              storedToken = '';
+            }
           },
         },
       },
@@ -196,8 +257,13 @@
           const path = url.pathname.replace('/open/v1', '');
           const method = (request.method || 'GET').toUpperCase();
           const body = request.body ? JSON.parse(request.body) : null;
+          const respond = (value) => (
+            wrapResponses
+              ? { data: value, status: 200, statusText: 'OK', headers: {} }
+              : value
+          );
 
-          if (!storedToken) {
+          if (forceAuthFailure || !storedToken) {
             const error = new Error('missing token');
             error.type = 'targetUrl';
             error.response = { status: 401, data: { message: 'missing token' } };
@@ -205,11 +271,17 @@
           }
 
           if (method === 'GET' && path === '/project') {
-            return projects;
+            return respond(projects);
           }
 
           if (method === 'POST' && path === '/preference') {
-            return { timeZone: 'Asia/Shanghai' };
+            return respond({ timeZone: 'Asia/Shanghai' });
+          }
+
+          if (method === 'POST' && path === '/task/undone') {
+            return respond(tasks.filter((task) => (
+              task.status === undefined || task.status === 0
+            )));
           }
 
           const dataMatch = path.match(/^\/project\/([^/]+)\/data$/);
@@ -218,14 +290,26 @@
             const project = projectId === 'inbox'
               ? { id: 'inbox', name: 'Inbox', color: '#0f766e' }
               : projects.find((item) => item.id === projectId) || null;
-            return {
+            const currentTasks = tasks.filter((task) => (
+              task.projectId === projectId
+              && (task.status === undefined || task.status === 0)
+            ));
+            if (projectId === 'inbox' && delayNextInboxData) {
+              delayNextInboxData = false;
+              delayedRequestStarted = true;
+              const staleSnapshot = currentTasks.map((task) => ({ ...task }));
+              await wait(500);
+              return respond({
+                project,
+                tasks: staleSnapshot,
+                columns: [],
+              });
+            }
+            return respond({
               project,
-              tasks: tasks.filter((task) => (
-                task.projectId === projectId
-                && (task.status === undefined || task.status === 0)
-              )),
+              tasks: currentTasks,
               columns: [],
-            };
+            });
           }
 
           if (method === 'POST' && path === '/task') {
@@ -237,7 +321,7 @@
               sortOrder: sequence,
             };
             tasks.push(task);
-            return task;
+            return respond(task);
           }
 
           const updateMatch = path.match(/^\/task\/([^/]+)$/);
@@ -246,9 +330,9 @@
             const index = tasks.findIndex((item) => item.id === taskId);
             if (index >= 0) {
               tasks[index] = { ...tasks[index], ...body, id: taskId };
-              return tasks[index];
+              return respond(tasks[index]);
             }
-            return null;
+            return respond(null);
           }
 
           const completeMatch = path.match(/^\/project\/([^/]+)\/task\/([^/]+)\/complete$/);
@@ -259,7 +343,7 @@
               task.status = 2;
               task.completedTime = dateString(0, 12, 0);
             }
-            return undefined;
+            return respond(undefined);
           }
 
           const deleteMatch = path.match(/^\/project\/([^/]+)\/task\/([^/]+)$/);
@@ -267,7 +351,7 @@
             const taskId = decodeURIComponent(deleteMatch[2]);
             const index = tasks.findIndex((item) => item.id === taskId);
             if (index >= 0) tasks.splice(index, 1);
-            return undefined;
+            return respond(undefined);
           }
 
           const error = new Error(`Unhandled mock request: ${method} ${path}`);

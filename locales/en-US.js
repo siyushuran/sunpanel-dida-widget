@@ -25,7 +25,7 @@ export default {
   AUTH_OPEN_DIDA: 'Open Dida365 Web',
   AUTH_TOKEN_LABEL: 'Personal API token',
   AUTH_TOKEN_PLACEHOLDER: 'Paste API token',
-  AUTH_TOKEN_HINT: 'The token is only sent to api.dida365.com.',
+  AUTH_TOKEN_HINT: 'The token is stored in your Sun-Panel user data node and is only used for requests to api.dida365.com.',
   AUTH_CONNECT: 'Save and connect',
   AUTH_CONNECTING: 'Connecting...',
   AUTH_SHOW_TOKEN: 'Show token',
@@ -83,8 +83,13 @@ export default {
 
   EDIT_TITLE: 'Edit task',
   EDIT_SUBTITLE: 'Changes are written to Dida365 immediately',
+  EDIT_START: 'Start date',
+  EDIT_DUE: 'Due date',
   EDIT_SAVE: 'Save changes',
   EDIT_SAVING: 'Saving...',
+
+  DUE_IN_PROGRESS: 'In progress',
+  READ_ONLY_LIST: 'Read-only list',
 
   EMPTY_TODAY_TITLE: 'Nothing due today',
   EMPTY_TODAY_BODY: 'Add a task from the top right or switch to another list.',
@@ -98,6 +103,10 @@ export default {
   ERR_UNKNOWN: 'Request failed: {message}',
   ERR_TOKEN_EMPTY: 'Enter an API token.',
   ERR_TITLE_REQUIRED: 'Enter a task title.',
+  ERR_DATE_RANGE: 'The start date cannot be later than the due date.',
+  ERR_DUE_REQUIRED: 'A due date is required when a start date is set.',
+  ERR_TOKEN_LOAD_TITLE: 'Could not read connection settings',
+  ERR_TOKEN_LOAD_BODY: 'The Sun-Panel data node is temporarily unavailable. Try again.',
   ERR_PARTIAL_PROJECTS: '{count} list(s) failed to load. The remaining tasks are still available.',
   NOTICE_TASK_ADDED: 'Task added to Dida365',
   NOTICE_TASK_COMPLETED: 'Task completed',

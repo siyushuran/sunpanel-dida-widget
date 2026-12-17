@@ -11,6 +11,7 @@ import {
   Inbox,
   ListTodo,
   LoaderCircle,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,21 +22,27 @@ import {
   X,
 } from 'lucide';
 import { renderIcon } from './icon.js';
+import appConfig from '../../config/app.config.js';
 import {
   clearToken,
   createTicktickClient,
   readToken,
   saveToken,
+  TickTickError,
 } from '../services/ticktick.js';
 import { loadWorkspace } from '../services/workspace.js';
 import {
   buildSchedulePayload,
+  buildScheduleRangePayload,
   buildTaskUpdatePayload,
+  canWriteProject,
   collectTasks,
   getTaskBucket,
   getTaskDayKey,
   getTaskDueRaw,
   getTaskProjectId,
+  getTaskStartDayKey,
+  isTaskSpan,
   parseDidaDate,
   taskToEditableForm,
 } from '../utils/tasks.js';
@@ -50,6 +57,7 @@ const BUCKETS = [
 
 const PRIORITIES = [0, 1, 3, 5];
 const FALLBACK_PROJECT_COLOR = '#2f8f83';
+const APP_VERSION = appConfig.version;
 
 function safeColor(value) {
   const color = String(value || '').trim();
@@ -83,6 +91,7 @@ export class TickTickMainPage extends SunPanelPageElement {
     _tokenVisible: { state: true },
     _savingToken: { state: true },
     _lastSyncedAt: { state: true },
+    _tokenReadFailed: { state: true },
   };
 
   constructor() {
@@ -112,11 +121,15 @@ export class TickTickMainPage extends SunPanelPageElement {
     this._tokenVisible = false;
     this._savingToken = false;
     this._lastSyncedAt = null;
+    this._tokenReadFailed = false;
 
     this._alive = false;
     this._pollTimer = null;
     this._noticeTimer = null;
     this._loadSequence = 0;
+    this._mutationEpoch = 0;
+    this._projectRequestSeq = {};
+    this._editScheduleDirty = false;
     this._authError = false;
   }
 
@@ -143,22 +156,38 @@ export class TickTickMainPage extends SunPanelPageElement {
     };
   }
 
-  _clearTimers() {
+  _stopPolling() {
     const timer = this.spCtx?.api?.timer;
     if (this._pollTimer !== null && timer?.clearInterval) {
       timer.clearInterval(this._pollTimer);
     }
+    this._pollTimer = null;
+  }
+
+  _clearTimers() {
+    const timer = this.spCtx?.api?.timer;
+    this._stopPolling();
     if (this._noticeTimer !== null && timer?.clearTimeout) {
       timer.clearTimeout(this._noticeTimer);
     }
-    this._pollTimer = null;
     this._noticeTimer = null;
   }
 
-  async _bootstrap(customParam) {
+  async _bootstrap(customParam = {}) {
     this._booting = true;
+    this._tokenReadFailed = false;
+
     try {
-      const token = await readToken(this.spCtx.api);
+      let token = '';
+      try {
+        token = await readToken(this.spCtx.api);
+      } catch (error) {
+        if (!this._alive) return;
+        this._hasToken = false;
+        this._tokenReadFailed = true;
+        this._handleError(error);
+        return;
+      }
       if (!this._alive) return;
 
       this._hasToken = Boolean(token);
@@ -169,13 +198,20 @@ export class TickTickMainPage extends SunPanelPageElement {
         if (loaded) {
           this._startPolling();
         } else if (this._authError) {
-          await clearToken(this.spCtx.api);
+          try {
+            await clearToken(this.spCtx.api);
+          } catch (clearError) {
+            if (!this._alive) return;
+            this._handleError(clearError);
+          }
           if (!this._alive) return;
           this._hasToken = false;
         }
+      } else {
+        this._stopPolling();
       }
 
-      if (this._alive && customParam?.settings) {
+      if (this._alive && !this._tokenReadFailed && customParam?.settings) {
         this._openSettings();
       }
     } finally {
@@ -185,17 +221,20 @@ export class TickTickMainPage extends SunPanelPageElement {
     }
   }
 
+  _retryBootstrap() {
+    if (this._booting) return;
+    this._bootstrap({});
+  }
+
   _startPolling() {
     const timer = this.spCtx?.api?.timer;
-    if (!timer?.setInterval) return;
+    if (!timer?.setInterval || !this._hasToken) return;
 
-    if (this._pollTimer !== null && timer.clearInterval) {
-      timer.clearInterval(this._pollTimer);
-    }
-
+    this._stopPolling();
     this._pollTimer = timer.setInterval(() => {
       if (
         this._alive
+        && this._hasToken
         && document.visibilityState === 'visible'
         && !this._savingTask
         && !this._savingEdit
@@ -208,6 +247,7 @@ export class TickTickMainPage extends SunPanelPageElement {
 
   async _loadWorkspace({ silent = false } = {}) {
     const sequence = ++this._loadSequence;
+    const mutationEpoch = this._mutationEpoch;
     const client = createTicktickClient(this.spCtx.api);
 
     if (silent) {
@@ -217,8 +257,14 @@ export class TickTickMainPage extends SunPanelPageElement {
     }
 
     try {
-      const data = await loadWorkspace(client);
-      if (!this._alive || sequence !== this._loadSequence) return false;
+      const data = await loadWorkspace(client, { includeUndone: true });
+      if (
+        !this._alive
+        || sequence !== this._loadSequence
+        || mutationEpoch !== this._mutationEpoch
+      ) {
+        return false;
+      }
 
       this._projects = data.projects;
       this._tasksByProject = data.tasksByProject;
@@ -229,7 +275,13 @@ export class TickTickMainPage extends SunPanelPageElement {
       this._ensureSelection();
       return true;
     } catch (error) {
-      if (!this._alive || sequence !== this._loadSequence) return false;
+      if (
+        !this._alive
+        || sequence !== this._loadSequence
+        || mutationEpoch !== this._mutationEpoch
+      ) {
+        return false;
+      }
       this._handleError(error);
       return false;
     } finally {
@@ -247,6 +299,7 @@ export class TickTickMainPage extends SunPanelPageElement {
 
     if (this._authError) {
       this._error = this.t('ERR_AUTH');
+      this._stopPolling();
       return;
     }
 
@@ -274,7 +327,7 @@ export class TickTickMainPage extends SunPanelPageElement {
       this._selectedView = 'today';
     }
 
-    if (!this._composer?.projectId || !ids.has(this._composer.projectId)) {
+    if (!this._isWritableProject(this._composer?.projectId)) {
       this._composer = {
         ...this._composer,
         projectId: 'inbox',
@@ -288,6 +341,20 @@ export class TickTickMainPage extends SunPanelPageElement {
         ? { ...project, name: this.t('NAV_INBOX'), isInbox: true }
         : project
     ));
+  }
+
+  _isWritableProject(projectId) {
+    const project = this._getProjects().find((item) => item.id === projectId);
+    return Boolean(project) && canWriteProject(project);
+  }
+
+  _getWritableProjects() {
+    return this._getProjects().filter(canWriteProject);
+  }
+
+  _resolveApiProjectId(projectId) {
+    const project = this._getProjects().find((item) => item.id === projectId);
+    return project?.sourceId || projectId;
   }
 
   _getProjectName(projectId) {
@@ -342,9 +409,12 @@ export class TickTickMainPage extends SunPanelPageElement {
     this._editingTask = null;
 
     if (this._composerOpen) {
-      const nextProjectId = !['today', 'all'].includes(viewId)
+      const candidateProjectId = !['today', 'all'].includes(viewId)
         ? viewId
         : this._composer.projectId;
+      const nextProjectId = this._isWritableProject(candidateProjectId)
+        ? candidateProjectId
+        : 'inbox';
       if (nextProjectId) {
         this._composer = {
           ...this._composer,
@@ -403,9 +473,7 @@ export class TickTickMainPage extends SunPanelPageElement {
     const selectedProjectId = !['today', 'all'].includes(this._selectedView)
       ? this._selectedView
       : (this._composer.projectId || 'inbox');
-    const validProjectId = (this._projects || []).some(
-      (project) => project.id === selectedProjectId,
-    )
+    const validProjectId = this._isWritableProject(selectedProjectId)
       ? selectedProjectId
       : 'inbox';
 
@@ -454,9 +522,14 @@ export class TickTickMainPage extends SunPanelPageElement {
     }
 
     const projectId = this._composer.projectId || 'inbox';
+    if (!this._isWritableProject(projectId)) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
+    const apiProjectId = this._resolveApiProjectId(projectId);
     const payload = {
       title,
-      projectId,
+      projectId: apiProjectId,
       priority: Number(this._composer.priority) || 0,
       ...buildSchedulePayload(
         this._composer.due,
@@ -488,10 +561,21 @@ export class TickTickMainPage extends SunPanelPageElement {
   }
 
   async _refreshProject(projectId) {
+    const projectSequence = (this._projectRequestSeq[projectId] || 0) + 1;
+    this._projectRequestSeq[projectId] = projectSequence;
+    const workspaceSequence = this._loadSequence;
+    this._mutationEpoch += 1;
+
     try {
       const data = await createTicktickClient(this.spCtx.api)
-        .getProjectData(projectId);
-      if (!this._alive) return false;
+        .getProjectData(this._resolveApiProjectId(projectId));
+      if (
+        !this._alive
+        || this._projectRequestSeq[projectId] !== projectSequence
+        || this._loadSequence !== workspaceSequence
+      ) {
+        return false;
+      }
 
       this._tasksByProject = {
         ...this._tasksByProject,
@@ -503,7 +587,11 @@ export class TickTickMainPage extends SunPanelPageElement {
       );
       return true;
     } catch (error) {
-      if (this._alive) {
+      if (
+        this._alive
+        && this._projectRequestSeq[projectId] === projectSequence
+        && this._loadSequence === workspaceSequence
+      ) {
         this._handleError(error);
       }
       return false;
@@ -524,6 +612,10 @@ export class TickTickMainPage extends SunPanelPageElement {
   async _completeTask(task, event) {
     event?.stopPropagation();
     if (this._busyTaskId) return;
+    if (task._canWrite === false) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
 
     const projectId = getTaskProjectId(task, task._projectId);
     this._busyTaskId = task.id;
@@ -550,6 +642,10 @@ export class TickTickMainPage extends SunPanelPageElement {
 
   _requestDelete(task, event) {
     event?.stopPropagation();
+    if (task._canWrite === false) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
     if (this._confirmDeleteId === task.id) {
       this._deleteTask(task);
       return;
@@ -564,6 +660,10 @@ export class TickTickMainPage extends SunPanelPageElement {
 
   async _deleteTask(task) {
     if (this._busyTaskId) return;
+    if (task._canWrite === false) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
 
     const projectId = getTaskProjectId(task, task._projectId);
     this._busyTaskId = task.id;
@@ -590,8 +690,13 @@ export class TickTickMainPage extends SunPanelPageElement {
 
   _openEdit(task, event) {
     event?.stopPropagation();
+    if (task._canWrite === false) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
     this._editingTask = task;
     this._editForm = taskToEditableForm(task);
+    this._editScheduleDirty = false;
     this._composerOpen = false;
     this._confirmDeleteId = null;
     this._focusAfterUpdate('#edit-task-title');
@@ -601,32 +706,42 @@ export class TickTickMainPage extends SunPanelPageElement {
     if (this._savingEdit) return;
     this._editingTask = null;
     this._editForm = null;
+    this._editScheduleDirty = false;
   }
 
   _updateEditForm(field, value) {
+    if (field === 'start' || field === 'due') {
+      this._editScheduleDirty = true;
+    }
     this._editForm = {
       ...this._editForm,
       [field]: value,
     };
   }
 
+  _normalizeEditDate(value, allDay) {
+    if (!value) return '';
+    if (allDay) return value.includes('T') ? value.slice(0, 10) : value;
+    return value.includes('T') ? value : `${value}T09:00`;
+  }
+
   _setEditAllDay(checked) {
-    let due = this._editForm.due;
-    if (checked && due.includes('T')) {
-      due = due.slice(0, 10);
-    } else if (!checked && due && !due.includes('T')) {
-      due = `${due}T09:00`;
-    }
     this._editForm = {
       ...this._editForm,
       allDay: checked,
-      due,
+      start: this._normalizeEditDate(this._editForm.start, checked),
+      due: this._normalizeEditDate(this._editForm.due, checked),
     };
+    this._editScheduleDirty = true;
   }
 
   async _saveEdit(event) {
     event.preventDefault();
     if (this._savingEdit || !this._editingTask) return;
+    if (this._editingTask._canWrite === false) {
+      this._showNotice(this.t('READ_ONLY_LIST'), 'error');
+      return;
+    }
 
     const title = String(this._editForm.title || '').trim();
     if (!title) {
@@ -637,24 +752,33 @@ export class TickTickMainPage extends SunPanelPageElement {
     const task = this._editingTask;
     const projectId = getTaskProjectId(task, task._projectId);
     const content = String(this._editForm.content || '').trim();
-    const schedule = this._editForm.due
-      ? buildSchedulePayload(
-        this._editForm.due,
-        this._editForm.allDay,
-        task.timeZone || this._getTimeZone(),
-      )
-      : {
-        isAllDay: false,
-        startDate: null,
-        dueDate: null,
-      };
-
-    const payload = buildTaskUpdatePayload(task, {
+    const patch = {
       title,
       content,
       priority: Number(this._editForm.priority) || 0,
-      ...schedule,
-    });
+    };
+
+    if (this._editScheduleDirty) {
+      const start = String(this._editForm.start || '').trim();
+      const due = String(this._editForm.due || '').trim();
+      if (start && !due) {
+        this._showNotice(this.t('ERR_DUE_REQUIRED'), 'error');
+        return;
+      }
+      const schedule = buildScheduleRangePayload(
+        start,
+        due,
+        this._editForm.allDay,
+        this._getTimeZone(),
+      );
+      if (!schedule) {
+        this._showNotice(this.t('ERR_DATE_RANGE'), 'error');
+        return;
+      }
+      Object.assign(patch, schedule);
+    }
+
+    const payload = buildTaskUpdatePayload(task, patch);
 
     this._savingEdit = true;
     try {
@@ -664,6 +788,7 @@ export class TickTickMainPage extends SunPanelPageElement {
 
       this._editingTask = null;
       this._editForm = null;
+      this._editScheduleDirty = false;
       this._showNotice(this.t('NOTICE_TASK_UPDATED'));
     } catch (error) {
       if (this._alive) {
@@ -701,20 +826,33 @@ export class TickTickMainPage extends SunPanelPageElement {
     }
 
     const wasConnected = this._hasToken;
-    const previousToken = await readToken(this.spCtx.api);
+    let previousToken = '';
+    let tokenReplaced = false;
     this._savingToken = true;
     this._error = '';
 
     try {
+      if (wasConnected) {
+        previousToken = await readToken(this.spCtx.api);
+        if (!previousToken) {
+          throw new TickTickError('无法读取当前 Token，已取消替换', {
+            type: 'microApp',
+          });
+        }
+      }
+
       await saveToken(this.spCtx.api, nextToken);
+      tokenReplaced = true;
       const loaded = await this._loadWorkspace();
       if (!this._alive) return;
 
       if (loaded) {
         this._hasToken = true;
+        this._tokenReadFailed = false;
         this._settingsOpen = false;
         this._tokenDraft = '';
         this._tokenVisible = false;
+        tokenReplaced = false;
         this._startPolling();
         this._showNotice(this.t('NOTICE_TOKEN_SAVED'));
         return;
@@ -723,18 +861,47 @@ export class TickTickMainPage extends SunPanelPageElement {
       const failureMessage = this._error;
       if (wasConnected && previousToken) {
         await saveToken(this.spCtx.api, previousToken);
+        tokenReplaced = false;
         await this._loadWorkspace({ silent: true });
+        if (!this._alive) return;
         this._hasToken = true;
+        this._startPolling();
       } else {
         await clearToken(this.spCtx.api);
+        tokenReplaced = false;
         this._hasToken = false;
+        this._stopPolling();
       }
       if (!this._alive) return;
       this._error = failureMessage || this.t('ERR_AUTH');
     } catch (error) {
-      if (this._alive) {
-        this._handleError(error);
+      if (!this._alive) return;
+
+      let finalError = error;
+      if (tokenReplaced && wasConnected && previousToken) {
+        try {
+          await saveToken(this.spCtx.api, previousToken);
+          await this._loadWorkspace({ silent: true });
+          if (!this._alive) return;
+          this._hasToken = true;
+          this._startPolling();
+        } catch (restoreError) {
+          this._hasToken = false;
+          this._stopPolling();
+          finalError = restoreError;
+        }
+      } else if (tokenReplaced) {
+        try {
+          await clearToken(this.spCtx.api);
+        } catch (clearError) {
+          finalError = clearError;
+        }
+        if (!this._alive) return;
+        this._hasToken = false;
+        this._stopPolling();
       }
+
+      this._handleError(finalError);
     } finally {
       if (this._alive) {
         this._savingToken = false;
@@ -751,7 +918,10 @@ export class TickTickMainPage extends SunPanelPageElement {
       if (!this._alive) return;
 
       this._clearTimers();
+      this._loadSequence += 1;
+      this._mutationEpoch += 1;
       this._hasToken = false;
+      this._tokenReadFailed = false;
       this._settingsOpen = false;
       this._tokenDraft = '';
       this._projects = [];
@@ -765,6 +935,7 @@ export class TickTickMainPage extends SunPanelPageElement {
       this._composerOpen = false;
       this._editingTask = null;
       this._editForm = null;
+      this._editScheduleDirty = false;
       this._showNotice(this.t('NOTICE_DISCONNECTED'));
     } catch (error) {
       if (this._alive) {
@@ -823,6 +994,13 @@ export class TickTickMainPage extends SunPanelPageElement {
     }).format(date);
     const timeSuffix = timeText ? ` ${timeText}` : '';
 
+    if (
+      bucket === 'today'
+      && isTaskSpan(task)
+      && getTaskStartDayKey(task) < getTaskDayKey(task)
+    ) {
+      return `${this.t('DUE_IN_PROGRESS')} · ${dateText}${timeSuffix}`;
+    }
     if (bucket === 'today') return `${this.t('DUE_TODAY')}${timeSuffix}`;
     if (bucket === 'tomorrow') return `${this.t('DUE_TOMORROW')}${timeSuffix}`;
     if (bucket === 'overdue') {
@@ -850,6 +1028,42 @@ export class TickTickMainPage extends SunPanelPageElement {
     `;
   }
 
+  _renderAuthLoadError() {
+    return html`
+      <div class="auth-wrap">
+        <section class="auth-panel auth-load-error">
+          <div class="auth-brand">
+            <img src=${this.getAssetPath('/icon.png')} alt="">
+            <div>
+              <div class="brand-name">${this.t('APP_NAME')}</div>
+              <div class="brand-caption">Sun-Panel v${APP_VERSION}</div>
+            </div>
+          </div>
+
+          <h1 class="auth-title">${this.t('ERR_TOKEN_LOAD_TITLE')}</h1>
+          <p class="auth-subtitle">${this.t('ERR_TOKEN_LOAD_BODY')}</p>
+          ${this._error
+    ? html`
+              <div class="banner error auth-error" role="alert">
+                ${renderIcon(WifiOff, 16)}
+                <span>${this._error}</span>
+              </div>
+            `
+    : ''}
+          <button
+            class="btn-primary auth-submit"
+            type="button"
+            ?disabled=${this._booting}
+            @click=${this._retryBootstrap}
+          >
+            ${renderIcon(RefreshCw, 16)}
+            <span>${this.t('COMMON_RETRY')}</span>
+          </button>
+        </section>
+      </div>
+    `;
+  }
+
   _renderAuth() {
     const error = this._error
       ? html`
@@ -867,7 +1081,7 @@ export class TickTickMainPage extends SunPanelPageElement {
             <img src=${this.getAssetPath('/icon.png')} alt="">
             <div>
               <div class="brand-name">${this.t('APP_NAME')}</div>
-              <div class="brand-caption">Sun-Panel</div>
+              <div class="brand-caption">Sun-Panel v${APP_VERSION}</div>
             </div>
           </div>
 
@@ -1050,7 +1264,10 @@ export class TickTickMainPage extends SunPanelPageElement {
     return html`
       <header class="topbar">
         <div class="title-block">
-          <h1 class="page-title">${this._viewTitle()}</h1>
+          <div class="title-line">
+            <h1 class="page-title">${this._viewTitle()}</h1>
+            <span class="version-badge">v${APP_VERSION}</span>
+          </div>
           <div class="page-subtitle">${this._viewSubtitle(tasks.length)}</div>
         </div>
 
@@ -1156,7 +1373,7 @@ export class TickTickMainPage extends SunPanelPageElement {
   }
 
   _renderComposer() {
-    const projects = this._getProjects();
+    const projects = this._getWritableProjects();
     return html`
       <form class="composer" @submit=${this._submitNewTask}>
         <div class="composer-title-row">
@@ -1304,15 +1521,19 @@ export class TickTickMainPage extends SunPanelPageElement {
     const priority = Number(task.priority || 0);
     const tags = Array.isArray(task.tags) ? task.tags : [];
     const showProject = ['today', 'all'].includes(this._selectedView);
+    const editable = task._canWrite !== false;
+    const completeLabel = editable
+      ? this.t('ACTION_COMPLETE')
+      : this.t('READ_ONLY_LIST');
 
     return html`
-      <div class="task-row ${busy ? 'is-busy' : ''}">
+      <div class="task-row ${busy ? 'is-busy' : ''} ${editable ? '' : 'is-readonly'}">
         <button
           class="task-check"
           type="button"
-          title=${this.t('ACTION_COMPLETE')}
-          aria-label=${this.t('ACTION_COMPLETE')}
-          ?disabled=${Boolean(this._busyTaskId)}
+          title=${completeLabel}
+          aria-label=${completeLabel}
+          ?disabled=${Boolean(this._busyTaskId) || !editable}
           @click=${(event) => this._completeTask(task, event)}
         >
           ${busy
@@ -1321,14 +1542,22 @@ export class TickTickMainPage extends SunPanelPageElement {
         </button>
 
         <div class="task-main">
-          <button
-            class="task-title"
-            type="button"
-            title=${task.title || ''}
-            @click=${(event) => this._openEdit(task, event)}
-          >
-            ${task.title || ''}
-          </button>
+          ${editable
+    ? html`
+              <button
+                class="task-title"
+                type="button"
+                title=${task.title || ''}
+                @click=${(event) => this._openEdit(task, event)}
+              >
+                ${task.title || ''}
+              </button>
+            `
+    : html`
+              <span class="task-title task-title-static" title=${task.title || ''}>
+                ${task.title || ''}
+              </span>
+            `}
 
           <div class="task-meta">
             ${showProject && task._projectName
@@ -1364,8 +1593,15 @@ export class TickTickMainPage extends SunPanelPageElement {
         </div>
 
         <div class="task-actions">
-          ${confirming
+          ${!editable
     ? html`
+              <span class="readonly-badge" title=${this.t('READ_ONLY_LIST')}>
+                ${renderIcon(Lock, 13)}
+                <span>${this.t('READ_ONLY_LIST')}</span>
+              </span>
+            `
+    : confirming
+      ? html`
               <div class="confirm-box">
                 <span class="confirm-text">${this.t('DELETE_CONFIRM')}</span>
                 <button
@@ -1384,7 +1620,7 @@ export class TickTickMainPage extends SunPanelPageElement {
                 </button>
               </div>
             `
-    : html`
+      : html`
               <button
                 class="row-action"
                 type="button"
@@ -1571,7 +1807,20 @@ export class TickTickMainPage extends SunPanelPageElement {
               </div>
 
               <div class="form-field">
-                <label for="edit-task-due">${this.t('COMPOSER_DUE')}</label>
+                <label for="edit-task-start">${this.t('EDIT_START')}</label>
+                <input
+                  id="edit-task-start"
+                  class="input"
+                  type=${this._editForm.allDay ? 'date' : 'datetime-local'}
+                  .value=${this._editForm.start}
+                  @input=${(event) => {
+    this._updateEditForm('start', event.target.value);
+  }}
+                >
+              </div>
+
+              <div class="form-field">
+                <label for="edit-task-due">${this.t('EDIT_DUE')}</label>
                 <input
                   id="edit-task-due"
                   class="input"
@@ -1795,6 +2044,14 @@ export class TickTickMainPage extends SunPanelPageElement {
     }
 
     if (!this._hasToken) {
+      if (this._tokenReadFailed) {
+        return html`
+          <div class="app is-auth ${darkClass}">
+            ${this._renderAuthLoadError()}
+            ${this._renderNotice()}
+          </div>
+        `;
+      }
       return html`
         <div class="app is-auth ${darkClass}">
           ${this._renderAuth()}
@@ -2154,12 +2411,35 @@ export class TickTickMainPage extends SunPanelPageElement {
       padding-top: 1px;
     }
 
+    .title-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
     .page-title {
       margin: 0;
       color: var(--text);
       font-size: 22px;
       font-weight: 690;
       line-height: 1.25;
+    }
+
+    .version-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 6px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .page-subtitle {
@@ -2553,6 +2833,14 @@ export class TickTickMainPage extends SunPanelPageElement {
       color: var(--accent);
     }
 
+    .task-title-static {
+      cursor: default;
+    }
+
+    .task-title-static:hover {
+      color: var(--text);
+    }
+
     .task-meta {
       display: flex;
       align-items: center;
@@ -2641,6 +2929,15 @@ export class TickTickMainPage extends SunPanelPageElement {
     .confirm-text {
       color: var(--danger);
       font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .readonly-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+      font-size: 11px;
       white-space: nowrap;
     }
 

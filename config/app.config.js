@@ -2,7 +2,7 @@ export default {
   appJsonVersion: '1.1',
   author: 'sundida',
   microAppId: 'sundida-dida-tasks',
-  version: '1.0.0',
+  version: '1.0.2',
   entry: 'main.js',
   icon: 'icon.png',
   debug: false,

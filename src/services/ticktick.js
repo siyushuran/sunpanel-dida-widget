@@ -21,12 +21,50 @@ function getUserDataNode(api) {
   return node;
 }
 
+function isMissingDataNodeError(error) {
+  const status = Number(error?.response?.status) || 0;
+  if (status === 404) return true;
+
+  const code = String(
+    error?.code
+    || error?.response?.data?.code
+    || '',
+  ).toUpperCase();
+  if (['NOT_FOUND', 'NO_DATA', 'DATA_NOT_FOUND', 'EMPTY'].includes(code)) {
+    return true;
+  }
+
+  const message = String(
+    error?.message
+    || error?.response?.data?.message
+    || '',
+  ).toLowerCase();
+  return /(not found|does not exist|no data|未找到|不存在|没有数据|无数据)/.test(message);
+}
+
+function normalizeDataNodeError(error, fallbackMessage) {
+  if (error instanceof TickTickError) return error;
+  return new TickTickError(
+    error?.message || fallbackMessage,
+    {
+      status: Number(error?.response?.status) || 0,
+      type: 'microApp',
+      cause: error,
+    },
+  );
+}
+
 export async function readToken(api) {
   try {
     const token = await getUserDataNode(api).getByKey(TOKEN_NODE, TOKEN_KEY);
-    return typeof token === 'string' ? token.trim() : '';
-  } catch {
-    return '';
+    if (token === undefined || token === null || token === '') return '';
+    if (typeof token !== 'string') {
+      throw new TickTickError('Token 数据格式无效', { type: 'microApp' });
+    }
+    return token.trim();
+  } catch (error) {
+    if (isMissingDataNodeError(error)) return '';
+    throw normalizeDataNodeError(error, '读取 Token 失败');
   }
 }
 
@@ -35,14 +73,25 @@ export async function saveToken(api, token) {
   if (!normalized) {
     throw new TickTickError('Token 不能为空');
   }
-  await getUserDataNode(api).setByKey(TOKEN_NODE, TOKEN_KEY, normalized);
+  try {
+    await getUserDataNode(api).setByKey(TOKEN_NODE, TOKEN_KEY, normalized);
+  } catch (error) {
+    throw normalizeDataNodeError(error, '保存 Token 失败');
+  }
 }
 
 export async function clearToken(api) {
   try {
     await getUserDataNode(api).delByKey(TOKEN_NODE, TOKEN_KEY);
-  } catch {
-    // 未配置 Token 时删除失败无需阻断断开流程。
+  } catch (error) {
+    if (!isMissingDataNodeError(error)) {
+      throw normalizeDataNodeError(error, '清除 Token 失败');
+    }
+  }
+
+  const remaining = await readToken(api);
+  if (remaining) {
+    throw new TickTickError('Token 清除后仍然存在', { type: 'microApp' });
   }
 }
 
@@ -74,6 +123,48 @@ function normalizeRequestError(error) {
   );
 }
 
+function normalizeNetworkPayload(response) {
+  let value = response;
+  const envelopeKeys = new Set([
+    'data',
+    'status',
+    'statusText',
+    'headers',
+    'config',
+    'request',
+    'code',
+    'success',
+    'message',
+    'msg',
+  ]);
+
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) break;
+      try {
+        value = JSON.parse(trimmed);
+      } catch {
+        break;
+      }
+    }
+
+    if (
+      value
+      && typeof value === 'object'
+      && !Array.isArray(value)
+      && Object.prototype.hasOwnProperty.call(value, 'data')
+      && Object.keys(value).every((key) => envelopeKeys.has(key))
+    ) {
+      value = value.data;
+      continue;
+    }
+    break;
+  }
+
+  return value;
+}
+
 export function createTicktickClient(api) {
   async function request(path, { method = 'GET', body } = {}) {
     const headers = {
@@ -91,7 +182,7 @@ export function createTicktickClient(api) {
     }
 
     try {
-      return await api.network.request({
+      const response = await api.network.request({
         request: requestConfig,
         templateReplacements: [
           {
@@ -101,6 +192,7 @@ export function createTicktickClient(api) {
           },
         ],
       });
+      return normalizeNetworkPayload(response);
     } catch (error) {
       throw normalizeRequestError(error);
     }
@@ -120,6 +212,21 @@ export function createTicktickClient(api) {
         tasks: Array.isArray(response?.tasks) ? response.tasks : [],
         columns: Array.isArray(response?.columns) ? response.columns : [],
       };
+    },
+
+    async getUndoneTasks({ startDate, endDate, projectIds } = {}) {
+      const body = {
+        startDate,
+        endDate,
+      };
+      if (Array.isArray(projectIds) && projectIds.length > 0) {
+        body.projectIds = projectIds;
+      }
+      const response = await request('/task/undone', {
+        method: 'POST',
+        body,
+      });
+      return Array.isArray(response) ? response : [];
     },
 
     async createTask(task) {
